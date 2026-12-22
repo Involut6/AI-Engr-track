@@ -1,0 +1,5 @@
+.env*
+prompt-eng-interactive-tutorial
+_pycache_
+.vscode
+gen_ai.py
