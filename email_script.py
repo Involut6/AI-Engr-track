@@ -1,5 +1,5 @@
 import os
-from dotenv import load_dotenv, find_dotenv
+from dotenv import load_dotenv
 import anthropic
 from lead_emails import LEAD_EMAILS
 import json
@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 
 
-# Searches parent directories for the .env file and loads it
+# Searches the directory for the .env file and loads it
 load_dotenv(".env.local")
 
 API_KEY = os.getenv("CLAUDE_API_KEY")
