@@ -6,7 +6,7 @@
 * **Context Window:** The maximum number of tokens an LLM can hold in working memory during a single request (input + thinking + output combined). It acts like RAM in a computer—if exceeded, the API rejects the request with an error.
 * **Sampling & Determinism:** LLMs generate text by sampling from probability distributions over the next token, which means repeated runs on identical inputs can vary slightly in wording or borderline classifications.
   * **Anthropic API Deprecation Note:** In Anthropic's newer API versions (`2026-10-21`) and recent models (`claude-haiku-5-5` / Claude 4.7+), manual sampling parameters (`temperature`, `top_p`, `top_k`) have been removed and return a `400` error if passed. Consistency is controlled instead through explicit system instructions, strict JSON schemas, and structured validation rather than `temperature=0`.
-  * Official reference: [Anthropic Model Deprecations & API Parameter Changes](https://claude.com)
+  * Official reference: [Anthropic Model Deprecations & API Parameter Changes](https://academy.claude.com/courses/building-with-the-claude-api/temperature)
 
 ---
 
