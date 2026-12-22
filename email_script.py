@@ -1,13 +1,11 @@
 import os
-from dotenv import load_dotenv
-import anthropic
-from lead_emails import LEAD_EMAILS
 import json
 import re
 from pathlib import Path
+from dotenv import load_dotenv
+import anthropic
+from lead_emails import LEAD_EMAILS
 
-
-# Searches the directory for the .env file and loads it
 load_dotenv(".env.local")
 
 API_KEY = os.getenv("CLAUDE_API_KEY")
@@ -15,8 +13,7 @@ MODEL_NAME = "claude-haiku-5-5"
 
 client = anthropic.Anthropic(api_key=API_KEY)
 
-
-KEYS = {
+SCHEMA = {
     "name": "string or null",
     "company": "string or null",
     "budget": "string or null",
@@ -24,56 +21,43 @@ KEYS = {
     "urgency": '"low", "medium", or "high"',
 }
 
-RULES = """
+SYSTEM_PROMPT = f"""You are a sales manager. You extract lead details from inbound sales emails.
+
 Rules:
 - Use only information stated in the email. If a field is not stated, use null. Never guess.
 - budget: copy as written (e.g. "$5k–8k"); null if not mentioned.
-- urgency: "high" = deadline within 2 weeks or words like "urgent/ASAP";
-  "medium" = timeline within ~2 months; "low" = no timeline or exploratory.
-"""
-
-OUTPUT_FORMATTING = f"Return ONLY a JSON object, no other text, with exactly these keys: {KEYS}"
-
-TASK_CONTEXT = "You are a sales manager. You extract lead details from inbout sales emails."
-
-TASK_DESCRIPTION = "Extract the lead details from the inbound emails."
-
-PROMPT = ""
-
-if TASK_CONTEXT:
-    PROMPT += f"""{TASK_CONTEXT}"""
-
-if TASK_DESCRIPTION:
-    PROMPT += f"""\n\n{TASK_DESCRIPTION}"""
-
-if OUTPUT_FORMATTING:
-    PROMPT += f"""\n\n{OUTPUT_FORMATTING}"""
-
-def get_completion(prompt: str):
-    message = client.messages.create(
-        model=MODEL_NAME,
-        max_tokens=2000,
-        system=RULES,
-        messages=[
-          {"role": "user", "content": prompt},
-        ]
-    )
-    usage = {
-        "input_tokens": message.usage.input_tokens,
-        "output_tokens": message.usage.output_tokens
-    }
-    return "".join(
-        block.text
-        for block in message.content
-        if getattr(block, "type", None) == "text"
-    ), usage
+- urgency: "high" = deadline within 2 weeks or words like "urgent/ASAP"; "medium" = timeline within ~2 months; "low" = no timeline or exploratory.
+- Return ONLY a valid JSON object, no other text or markdown fences, with exact keys matching this schema:
+{json.dumps(SCHEMA, indent=2)}"""
 
 ALLOWED_URGENCY = {"low", "medium", "high"}
 
+
+def get_completion(email_xml: str):
+    message = client.messages.create(
+        model=MODEL_NAME,
+        max_tokens=2000,
+        system=SYSTEM_PROMPT,
+        messages=[
+            {"role": "user", "content": email_xml},
+        ],
+    )
+    usage = {
+        "input_tokens": message.usage.input_tokens,
+        "output_tokens": message.usage.output_tokens,
+    }
+    block_types = [getattr(block, "type", None) for block in message.content]
+    text_output = "".join(
+        block.text
+        for block in message.content
+        if getattr(block, "type", None) == "text"
+    )
+    return text_output, usage, block_types
+
+
 def parse_and_validate(raw_output: str) -> dict:
-    # Remove ```json ... ``` or ``` ... ``` wrappers if present
     cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_output.strip())
-    
+
     try:
         data = json.loads(cleaned)
     except json.JSONDecodeError as e:
@@ -82,8 +66,8 @@ def parse_and_validate(raw_output: str) -> dict:
     if not isinstance(data, dict):
         raise ValueError(f"Expected a JSON object, got {type(data).__name__}")
 
-    if set(data.keys()) != KEYS.keys():
-        raise ValueError(f"Key mismatch. Expected {KEYS.keys()}, got {set(data.keys())}")
+    if set(data.keys()) != set(SCHEMA.keys()):
+        raise ValueError(f"Key mismatch. Expected {set(SCHEMA.keys())}, got {set(data.keys())}")
 
     if data["urgency"] not in ALLOWED_URGENCY:
         raise ValueError(f"Invalid urgency '{data['urgency']}'. Must be one of {ALLOWED_URGENCY}")
@@ -94,35 +78,45 @@ def parse_and_validate(raw_output: str) -> dict:
 output_dir = Path("outputs")
 output_dir.mkdir(exist_ok=True)
 
-runs = []
+errors = []
 
-for email in LEAD_EMAILS:
-    email_xml = f"<email>Subject: {email['subject']}\n\n{email['body']}</email>"
-    full_prompt = f"{PROMPT}\n\n{email_xml}"
+for idx, email in enumerate(LEAD_EMAILS, start=1):
+    label = email.get("id") or email.get("name") or f"email_{idx}"
+    label = re.sub(r"[^a-zA-Z0-9_-]", "_", str(label).lower())
+    email_xml = f"<email>\nSubject: {email['subject']}\n\n{email['body']}\n</email>"
 
-    result, usage = get_completion(full_prompt)
+    print(f"=== Processing {label} ===")
+    saved_runs = []
 
     for i in range(1, 4):
-        result, usage = get_completion(full_prompt)
-        parsed_data = parse_and_validate(result)
-        runs.append(parsed_data)
-    
-        print(f"Run {i} | Tokens -> Input: {usage['input_tokens']}, Output: {usage['output_tokens']}")
-        print(f"Result: {parsed_data}\n")
-    
-        file_path = output_dir / f"run_{i}.json"
-        with open(file_path, "w", encoding="utf-8") as f:
-            json.dump(parsed_data, f, indent=2)
+        try:
+            raw_text, usage, block_types = get_completion(email_xml)
+            parsed_data = parse_and_validate(raw_text)
+            saved_runs.append(parsed_data)
 
+            print(
+                f"Run {i} | Blocks: {block_types} | "
+                f"Tokens -> Input: {usage['input_tokens']}, Output: {usage['output_tokens']}"
+            )
+            if "sam" in label or "drift" in email["body"].lower():
+                print(f"Raw text (Sam): {raw_text}")
 
-# Verify programmatically if all 3 saved files are identical
-saved_runs = [
-    json.loads((output_dir / f"run_{i}.json").read_text(encoding="utf-8"))
-    for i in range(1, 4)
-]
+            file_path = output_dir / f"{label}_run_{i}.json"
+            with open(file_path, "w", encoding="utf-8") as f:
+                json.dump(parsed_data, f, indent=2)
 
-all_identical = all(run == saved_runs[0] for run in saved_runs)
-print(f"All 3 runs identical: {all_identical}")
+        except Exception as e:
+            err_msg = f"{label} Run {i} failed: {e}"
+            print(f"ERROR: {err_msg}")
+            errors.append(err_msg)
 
+    if len(saved_runs) == 3:
+        all_identical = all(run == saved_runs[0] for run in saved_runs)
+        print(f"All 3 runs identical for {label}: {all_identical}\n")
 
-
+if errors:
+    print("\nCompleted with errors:")
+    for err in errors:
+        print(f"- {err}")
+else:
+    print("\nAll emails processed and validated cleanly.")
